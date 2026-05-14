@@ -104,17 +104,24 @@ impl Default for MemoryConfig {
 /// - `Local`: keep using the legacy Ollama-direct path (the
 ///   `llm_extractor_endpoint` / `llm_summariser_endpoint` config). Useful
 ///   for offline development and CI smoke tests.
+/// - `CustomOpenai`: route to a user-supplied OpenAI-compatible server
+///   (e.g. OMLX, llama.cpp, vLLM) configured via
+///   `custom_openai_base_url` / `custom_openai_model` /
+///   `custom_openai_api_key`. Wire form is `"custom_openai"`.
 ///
 /// Embedder selection is unchanged — `OllamaEmbedder` (bge-m3) stays
 /// local-only and isn't governed by this enum.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum LlmBackend {
     /// Route through the OpenHuman backend (default).
     Cloud,
     /// Use the local Ollama path configured via `llm_extractor_*` /
     /// `llm_summariser_*`.
     Local,
+    /// Use a user-supplied OpenAI-compatible HTTP server (OMLX, llama.cpp,
+    /// vLLM, …) configured via `custom_openai_*`.
+    CustomOpenai,
 }
 
 impl LlmBackend {
@@ -123,15 +130,21 @@ impl LlmBackend {
         match self {
             Self::Cloud => "cloud",
             Self::Local => "local",
+            Self::CustomOpenai => "custom_openai",
         }
     }
 
-    /// Inverse of [`Self::as_str`]; case-insensitive parse.
+    /// Inverse of [`Self::as_str`]; case-insensitive parse. Accepts the
+    /// canonical `custom_openai` plus the hyphenated `custom-openai` and
+    /// the legacy alias `omlx` for ergonomics.
     pub fn parse(s: &str) -> Result<Self, String> {
         match s.trim().to_ascii_lowercase().as_str() {
             "cloud" => Ok(Self::Cloud),
             "local" => Ok(Self::Local),
-            other => Err(format!("unknown llm (expected cloud|local): {other}")),
+            "custom_openai" | "custom-openai" | "omlx" => Ok(Self::CustomOpenai),
+            other => Err(format!(
+                "unknown llm (expected cloud|local|custom_openai): {other}"
+            )),
         }
     }
 }
@@ -176,8 +189,11 @@ fn default_cloud_llm_model() -> Option<String> {
 /// - `OPENHUMAN_MEMORY_SUMMARISE_MODEL`
 /// - `OPENHUMAN_MEMORY_SUMMARISE_TIMEOUT_MS`
 /// - `OPENHUMAN_MEMORY_TREE_CONTENT_DIR` (Phase MD-content)
-/// - `OPENHUMAN_MEMORY_TREE_LLM_BACKEND` (cloud|local)
+/// - `OPENHUMAN_MEMORY_TREE_LLM_BACKEND` (cloud|local|custom_openai)
 /// - `OPENHUMAN_MEMORY_TREE_CLOUD_LLM_MODEL`
+/// - `OPENHUMAN_MEMORY_TREE_CUSTOM_OPENAI_BASE_URL`
+/// - `OPENHUMAN_MEMORY_TREE_CUSTOM_OPENAI_MODEL`
+/// - `OPENHUMAN_MEMORY_TREE_CUSTOM_OPENAI_API_KEY`
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct MemoryTreeConfig {
@@ -272,6 +288,28 @@ pub struct MemoryTreeConfig {
     /// Env override: `OPENHUMAN_MEMORY_TREE_CLOUD_LLM_MODEL`.
     #[serde(default = "default_cloud_llm_model")]
     pub cloud_llm_model: Option<String>,
+
+    /// Base URL of the OpenAI-compatible server used when
+    /// `llm_backend = "custom_openai"`. Must point at the OpenAI-compatible
+    /// API root (e.g. `http://127.0.0.1:8000/v1`); the provider appends
+    /// `/chat/completions`. `None` while the backend is selected is a
+    /// configuration error and the chat provider returns immediately.
+    /// Env override: `OPENHUMAN_MEMORY_TREE_CUSTOM_OPENAI_BASE_URL`.
+    #[serde(default)]
+    pub custom_openai_base_url: Option<String>,
+
+    /// Model identifier sent to the OpenAI-compatible server. Same wire
+    /// name the server uses (e.g. `gemma-3-4b-it`), not the Ollama tag.
+    /// Env override: `OPENHUMAN_MEMORY_TREE_CUSTOM_OPENAI_MODEL`.
+    #[serde(default)]
+    pub custom_openai_model: Option<String>,
+
+    /// Optional bearer key for the OpenAI-compatible server. Sent as
+    /// `Authorization: Bearer <key>` when set. Most local servers (OMLX,
+    /// llama.cpp) accept any non-empty value or ignore it entirely.
+    /// Env override: `OPENHUMAN_MEMORY_TREE_CUSTOM_OPENAI_API_KEY`.
+    #[serde(default)]
+    pub custom_openai_api_key: Option<String>,
 }
 
 /// Returns `None` so that existing installs that never opted into Phase 4
@@ -372,6 +410,9 @@ impl Default for MemoryTreeConfig {
             content_dir: default_memory_tree_content_dir(),
             llm_backend: default_llm_backend(),
             cloud_llm_model: default_cloud_llm_model(),
+            custom_openai_base_url: None,
+            custom_openai_model: None,
+            custom_openai_api_key: None,
         }
     }
 }
@@ -388,7 +429,11 @@ mod tests {
 
     #[test]
     fn llm_round_trip() {
-        for v in [LlmBackend::Cloud, LlmBackend::Local] {
+        for v in [
+            LlmBackend::Cloud,
+            LlmBackend::Local,
+            LlmBackend::CustomOpenai,
+        ] {
             assert_eq!(LlmBackend::parse(v.as_str()).unwrap(), v);
         }
     }
@@ -397,6 +442,26 @@ mod tests {
     fn llm_parse_is_case_insensitive() {
         assert_eq!(LlmBackend::parse("CLOUD").unwrap(), LlmBackend::Cloud);
         assert_eq!(LlmBackend::parse(" Local ").unwrap(), LlmBackend::Local);
+        assert_eq!(
+            LlmBackend::parse(" Custom_OpenAI ").unwrap(),
+            LlmBackend::CustomOpenai
+        );
+    }
+
+    #[test]
+    fn llm_parse_accepts_custom_openai_aliases() {
+        // Hyphen variant + the friendly `omlx` alias both map to the
+        // canonical CustomOpenai variant.
+        assert_eq!(
+            LlmBackend::parse("custom-openai").unwrap(),
+            LlmBackend::CustomOpenai
+        );
+        assert_eq!(LlmBackend::parse("omlx").unwrap(), LlmBackend::CustomOpenai);
+    }
+
+    #[test]
+    fn llm_custom_openai_wire_string_is_snake_case() {
+        assert_eq!(LlmBackend::CustomOpenai.as_str(), "custom_openai");
     }
 
     #[test]

@@ -48,6 +48,7 @@ use crate::openhuman::config::{Config, LlmBackend, DEFAULT_CLOUD_LLM_MODEL};
 
 pub mod cloud;
 pub mod local;
+pub mod openai_compat;
 
 /// One pair of prompt messages handed to the chat backend.
 ///
@@ -141,6 +142,54 @@ pub fn build_chat_provider(
                 openhuman_dir,
                 config.secrets.encrypt,
             )))
+        }
+        LlmBackend::CustomOpenai => {
+            // OMLX / llama.cpp / vLLM / etc. — OpenAI-compatible HTTP.
+            // Both consumers share the same base URL + model; the
+            // memory-tree's extract/summarise split is meaningful only on
+            // the legacy Ollama path where each consumer points at its own
+            // Ollama tag. Re-using the same OpenAI-compat endpoint for both
+            // matches how the cloud path collapses to a single model.
+            let timeout_ms = match consumer {
+                ChatConsumer::Extract => config
+                    .memory_tree
+                    .llm_extractor_timeout_ms
+                    .unwrap_or(15_000),
+                ChatConsumer::Summarise => config
+                    .memory_tree
+                    .llm_summariser_timeout_ms
+                    .unwrap_or(120_000),
+            };
+            log::debug!(
+                "[memory_tree::chat] building CustomOpenai provider consumer={} \
+                 base_url_set={} model_set={} api_key_set={} timeout_ms={}",
+                consumer.as_str(),
+                config
+                    .memory_tree
+                    .custom_openai_base_url
+                    .as_deref()
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false),
+                config
+                    .memory_tree
+                    .custom_openai_model
+                    .as_deref()
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false),
+                config
+                    .memory_tree
+                    .custom_openai_api_key
+                    .as_deref()
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false),
+                timeout_ms,
+            );
+            Ok(Arc::new(openai_compat::OpenAiCompatChatProvider::new(
+                config.memory_tree.custom_openai_base_url.clone(),
+                config.memory_tree.custom_openai_model.clone(),
+                config.memory_tree.custom_openai_api_key.clone(),
+                std::time::Duration::from_millis(timeout_ms),
+            )?))
         }
         LlmBackend::Local => {
             let (endpoint, model, timeout_ms) = match consumer {
@@ -238,6 +287,21 @@ mod tests {
         // without a configured local Ollama endpoint.
         let provider = build_chat_provider(&cfg, ChatConsumer::Extract).unwrap();
         assert!(provider.name().contains("cloud"));
+    }
+
+    #[test]
+    fn build_provider_returns_custom_openai_when_configured() {
+        let mut cfg = Config::default();
+        cfg.memory_tree.llm_backend = LlmBackend::CustomOpenai;
+        cfg.memory_tree.custom_openai_base_url = Some("http://127.0.0.1:8000/v1".into());
+        cfg.memory_tree.custom_openai_model = Some("gemma-3-4b-it".into());
+        let provider = build_chat_provider(&cfg, ChatConsumer::Summarise).unwrap();
+        assert!(
+            provider.name().contains("custom_openai"),
+            "got: {}",
+            provider.name()
+        );
+        assert!(provider.name().contains("gemma-3-4b-it"));
     }
 
     #[test]

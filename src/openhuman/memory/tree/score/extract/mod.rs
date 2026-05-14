@@ -108,5 +108,28 @@ pub(super) fn resolve_extractor_model(config: &Config) -> Option<String> {
                 _ => None,
             }
         }
+        // CustomOpenai (OMLX / llama.cpp / vLLM): only viable when both the
+        // base URL and the model are configured. Otherwise fall back to
+        // regex-only — the chat provider would reject the call anyway, but
+        // failing here keeps the extractor's log line ("not resolvable")
+        // consistent with the Local branch.
+        LlmBackend::CustomOpenai => {
+            let base = config
+                .memory_tree
+                .custom_openai_base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let model = config
+                .memory_tree
+                .custom_openai_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            match (base, model) {
+                (Some(_), Some(m)) => Some(m.to_string()),
+                _ => None,
+            }
+        }
     }
 }

@@ -114,6 +114,27 @@ pub fn build_summariser(config: &Config) -> Arc<dyn Summariser> {
                 _ => None,
             }
         }
+        // OMLX / llama.cpp / vLLM share one base URL + model across both
+        // memory-tree consumers. Returning None here when either is unset
+        // keeps the InertSummariser fallback consistent with the Local arm.
+        LlmBackend::CustomOpenai => {
+            let base = config
+                .memory_tree
+                .custom_openai_base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let m = config
+                .memory_tree
+                .custom_openai_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            match (base, m) {
+                (Some(_), Some(m)) => Some(m.to_string()),
+                _ => None,
+            }
+        }
     };
 
     let Some(model) = model else {

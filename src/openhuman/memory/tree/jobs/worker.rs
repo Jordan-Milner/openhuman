@@ -151,7 +151,13 @@ pub async fn run_once(config: &Config) -> Result<bool> {
         // itself, sized to `WORKER_COUNT`, is the upstream bound).
         match config.memory_tree.llm_backend {
             crate::openhuman::config::LlmBackend::Local => gate_permit,
-            crate::openhuman::config::LlmBackend::Cloud => {
+            // Cloud + CustomOpenai are HTTP-bound, not RAM-bound (the
+            // OMLX / llama.cpp server runs out-of-process — its RAM is
+            // not ours to gate). Release the permit so other workers can
+            // run extract/summarise calls in parallel; the worker pool
+            // itself caps overall concurrency.
+            crate::openhuman::config::LlmBackend::Cloud
+            | crate::openhuman::config::LlmBackend::CustomOpenai => {
                 drop(gate_permit);
                 None
             }
