@@ -131,8 +131,13 @@ fn redact_ollama_host(base_url: &str) -> &str {
 /// health-gate is [`effective_embedding_settings_probed`].
 pub(crate) async fn probe_ollama_reachable(base_url: &str) -> bool {
     let url = format!("{}/api/tags", base_url.trim_end_matches('/'));
+    // 5s overall + 2s connect — gives reqwest's first-call DNS/TCP setup
+    // headroom under `block_in_place` + `block_on` at app startup. A 2s
+    // overall budget was tight enough to consistently false-fail the
+    // probe on cold runtimes even when /api/tags was directly reachable.
     let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(2))
+        .timeout(std::time::Duration::from_secs(5))
+        .connect_timeout(std::time::Duration::from_secs(2))
         .build()
     {
         Ok(c) => c,
@@ -363,7 +368,21 @@ fn create_memory_full(
     let gate_triggered;
     let (provider, model, dims) = if intended.0 == "ollama" {
         let base_url = ollama_base_url_for_probe();
-        if probe_ollama_reachable_blocking(&base_url) {
+        // When the user has *explicitly* opted into local AI for embeddings
+        // (`local_ai.usage.embeddings = true`), trust that intent and skip
+        // the probe. The startup probe runs under `block_in_place` +
+        // `block_on` on a still-warming tokio runtime and false-fails even
+        // when /api/tags is directly reachable (observed on macOS 26.4);
+        // forcing the user back to cloud embeddings against their stated
+        // preference defeats the whole "local only" mode.
+        if local_ai_opt_in {
+            log::info!(
+                "[memory::factory] ollama embeddings opted-in via local_ai.usage.embeddings; \
+                 skipping probe and trusting opt-in (base_url={base_url})"
+            );
+            gate_triggered = false;
+            intended
+        } else if probe_ollama_reachable_blocking(&base_url) {
             log::debug!(
                 "[memory::factory] ollama healthy at {base_url}; using local embeddings (model={}, dims={})",
                 intended.1,

@@ -1212,7 +1212,8 @@ impl Config {
                         tracing::warn!(
                             value = trimmed,
                             error = %e,
-                            "ignoring invalid OPENHUMAN_MEMORY_TREE_LLM_BACKEND (valid: cloud, local)"
+                            "ignoring invalid OPENHUMAN_MEMORY_TREE_LLM_BACKEND \
+                             (valid: cloud, local, custom_openai)"
                         );
                     }
                 }
@@ -1225,6 +1226,35 @@ impl Config {
         if let Some(raw) = env.get("OPENHUMAN_MEMORY_TREE_CLOUD_LLM_MODEL") {
             let trimmed = raw.trim();
             self.memory_tree.cloud_llm_model = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            };
+        }
+        // CustomOpenai (OMLX / llama.cpp / vLLM) overrides — only meaningful
+        // when llm_backend = custom_openai, but we always honour the env
+        // overlay so users can pre-stage the values before flipping the
+        // backend. Empty string clears the field; non-empty is stored
+        // verbatim. Same shape as the cloud_llm_model overlay above.
+        if let Some(raw) = env.get("OPENHUMAN_MEMORY_TREE_CUSTOM_OPENAI_BASE_URL") {
+            let trimmed = raw.trim();
+            self.memory_tree.custom_openai_base_url = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            };
+        }
+        if let Some(raw) = env.get("OPENHUMAN_MEMORY_TREE_CUSTOM_OPENAI_MODEL") {
+            let trimmed = raw.trim();
+            self.memory_tree.custom_openai_model = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            };
+        }
+        if let Some(raw) = env.get("OPENHUMAN_MEMORY_TREE_CUSTOM_OPENAI_API_KEY") {
+            let trimmed = raw.trim();
+            self.memory_tree.custom_openai_api_key = if trimmed.is_empty() {
                 None
             } else {
                 Some(trimmed.to_string())
