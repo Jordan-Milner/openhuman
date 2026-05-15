@@ -167,6 +167,10 @@ rppal = { version = "0.22", optional = true }
 # crates we never use (and that bloat the dev Cargo.lock noticeably).
 # TestTransport only needs the `test` feature.
 sentry = { version = "0.47.0", default-features = false, features = ["test"] }
+# `tokio` is already in [dependencies] with `full`, but `full` does NOT include
+# `test-util` — needed for `#[tokio::test(start_paused = true)]` paused-clock
+# tests (e.g. supervisor backoff regression in channels/runtime/supervision.rs).
+tokio = { version = "1", features = ["test-util"] }
 
 [features]
 sandbox-landlock = ["dep:landlock"]
